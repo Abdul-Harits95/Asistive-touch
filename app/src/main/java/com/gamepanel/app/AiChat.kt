@@ -1,27 +1,21 @@
 package com.gamepanel.app
 
-import android.Manifest
+import android.annotation.SuppressLint
 import android.content.Context
-import android.content.Intent
 import android.content.SharedPreferences
-import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.Outline
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
-import android.os.Bundle
-import android.speech.RecognitionListener
-import android.speech.RecognizerIntent
-import android.speech.SpeechRecognizer
 import android.text.InputType
 import android.text.TextUtils
 import android.view.Gravity
 import android.view.KeyEvent
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.ViewOutlineProvider
-import android.view.inputmethod.EditorInfo
-import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
 import android.widget.HorizontalScrollView
 import android.widget.ImageView
@@ -29,17 +23,18 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
-import java.util.Locale
 import kotlin.math.roundToInt
 
 /**
  * Jendela chat AI dengan tampilan gelap bergaya Asistive touch MOD. Jawaban datang dari ChatGPT, Claude, Gemini,
- * Groq, atau OpenRouter (lihat [AiClient]). Mendukung lampiran foto/kamera/dokumen dan input suara.
+ * Groq, atau OpenRouter (lihat [AiClient]). Mendukung lampiran foto/kamera/dokumen, input suara, keyboard
+ * bawaan ([AiKeyboard]) dengan salin/tempel, dan file hasil buatan AI ([AiFiles]).
  * Riwayat percakapan disimpan di memori selama layanan berjalan.
  *
- * Pemilih foto/file, kamera, dan izin mikrofon dijalankan lewat [onPick] (jendela ini disembunyikan sementara
+ * Pemilih foto/file, kamera, dan input suara dijalankan lewat [onPick] (jendela ini disembunyikan sementara
  * dan dibuka lagi oleh layanan setelah [AiPickActivity] selesai).
  */
+@SuppressLint("ClickableViewAccessibility")
 class AiChat(
     ctx: Context,
     private val prefs: SharedPreferences,
@@ -73,12 +68,10 @@ class AiChat(
     private val menu = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL; visibility = View.GONE }
     private val plus = TextView(ctx)
     private val mic = TextView(ctx)
+    private lateinit var kbd: AiKeyboard
+    private var kbOn: Boolean? = null
+    private val saved = HashMap<AiOutFile, AiFiles.Saved>()
     private var busy = false
-
-    private var recognizer: SpeechRecognizer? = null
-    private var listening = false
-    private var micBase = ""
-    private var micAfterShow = false
 
     private fun shape(fill: Int, r: Int, stroke: Int = Color.TRANSPARENT, sw: Int = 0) = GradientDrawable().apply {
         setColor(fill); cornerRadius = r.toFloat(); if (sw > 0) setStroke(sw, stroke)
@@ -159,10 +152,12 @@ class AiChat(
             background = shape(Color.argb(60, 255, 255, 255), dp(20))
             setPadding(dp(14), dp(9), dp(14), dp(9))
             maxLines = 4
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
-            imeOptions = EditorInfo.IME_ACTION_SEND or EditorInfo.IME_FLAG_NO_EXTRACT_UI
-            setOnEditorActionListener { _, action, _ ->
-                if (action == EditorInfo.IME_ACTION_SEND) { send(); true } else false
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
+            // keyboard HP tidak dipakai: mengetik lewat AiKeyboard di bawah
+            setShowSoftInputOnFocus(false)
+            setOnTouchListener { _, e ->
+                if (e.action == MotionEvent.ACTION_UP) setKb(true)
+                false
             }
         }
         row.addView(input, LinearLayout.LayoutParams(0, WRAP, 1f))
@@ -170,7 +165,7 @@ class AiChat(
         mic.apply {
             text = "🎙"; textSize = 17f; gravity = Gravity.CENTER
             background = circle(Color.argb(60, 255, 255, 255))
-            setOnClickListener { toggleMic() }
+            setOnClickListener { startMic() }
         }
         row.addView(mic, LinearLayout.LayoutParams(dp(40), dp(40)).apply { leftMargin = dp(6) })
 
@@ -182,27 +177,34 @@ class AiChat(
         }, LinearLayout.LayoutParams(dp(40), dp(40)).apply { leftMargin = dp(6) })
         addView(row, LinearLayout.LayoutParams(MATCH, WRAP))
 
-        addBubble("Halo! Tanyakan apa saja. Kamu juga bisa melampirkan foto atau dokumen lewat tombol +.", false)
+        kbd = AiKeyboard(ctx, input, { startMic() }, { setKb(false) })
+        addView(kbd, LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(6) })
+
+        addBubble(
+            "Halo! Tanyakan apa saja. Lampirkan foto atau dokumen lewat tombol +, bicara lewat 🎙, " +
+                "atau minta aku membuatkan file (Word, Excel, PDF, teks, kode).",
+            false
+        )
+    }
+
+    private fun landscape() = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+
+    private fun setKb(on: Boolean) {
+        kbOn = on
+        kbd.visibility = if (on) View.VISIBLE else View.GONE
+        if (on) { menu.visibility = View.GONE; plus.text = "+" }
     }
 
     /** Dipanggil setiap jendela ini ditampilkan. */
     fun onShow() {
         sub.text = AiClient.label(AiClient.config(prefs))
-        if (micAfterShow) {
-            micAfterShow = false
-            postDelayed({ startMic() }, 300)
-            return
-        }
+        kbd.rebuild()
+        setKb(kbOn ?: !landscape())
         input.requestFocus()
-        postDelayed({
-            val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
-            imm.showSoftInput(input, InputMethodManager.SHOW_IMPLICIT)
-        }, 200)
     }
 
     /** Dipanggil setiap jendela ini disembunyikan. */
     fun onHide() {
-        releaseMic()
         menu.visibility = View.GONE
         plus.text = "+"
     }
@@ -226,7 +228,6 @@ class AiChat(
         menu.visibility = View.GONE
         plus.text = "+"
         if (pending.size >= MAX_ATT) { toast("Maksimal $MAX_ATT lampiran"); return }
-        releaseMic()
         onPick(mode)
     }
 
@@ -268,88 +269,26 @@ class AiChat(
     }
 
     // ---------- suara ----------
-    /** Hasil permintaan izin mikrofon dari [AiPickActivity]. */
-    fun micPermissionResult(granted: Boolean) {
-        if (granted) micAfterShow = true else toast("Izin mikrofon ditolak")
-    }
-
-    private fun setListening(on: Boolean) {
-        listening = on
-        mic.text = if (on) "■" else "🎙"
-        mic.setTextColor(Color.WHITE)
-        mic.background = circle(if (on) RED else Color.argb(60, 255, 255, 255))
-    }
-
-    private fun toggleMic() {
-        if (listening) recognizer?.stopListening() else startMic()
-    }
-
-    private fun showSpeech(t: String) {
-        val base = if (micBase.isEmpty()) "" else "$micBase "
-        input.setText(base + t)
-        input.setSelection(input.text.length)
-    }
-
+    // Pengenalan suara dijalankan lewat AiPickActivity (dialog suara Google): saat game ada di depan, Android
+    // melarang aplikasi di latar belakang memakai mikrofon, jadi pengenal suara di dalam jendela ini tidak bisa dipakai.
     private fun startMic() {
-        if (listening || busy) return
-        if (context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-            onPick(AiPickActivity.MODE_MIC)
-            return
-        }
-        if (!SpeechRecognizer.isRecognitionAvailable(context)) {
-            toast("Pengenalan suara tidak tersedia di HP ini")
-            return
-        }
-        val r = try { SpeechRecognizer.createSpeechRecognizer(context) } catch (e: Exception) {
-            toast("Pengenalan suara gagal dibuka"); return
-        }
-        recognizer = r
-        micBase = input.text.toString().trimEnd()
-        r.setRecognitionListener(object : RecognitionListener {
-            override fun onReadyForSpeech(params: Bundle?) {}
-            override fun onBeginningOfSpeech() {}
-            override fun onRmsChanged(rmsdB: Float) {}
-            override fun onBufferReceived(buffer: ByteArray?) {}
-            override fun onEndOfSpeech() {}
-            override fun onEvent(eventType: Int, params: Bundle?) {}
-            override fun onPartialResults(partialResults: Bundle?) {
-                partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.let { showSpeech(it) }
-            }
-            override fun onResults(results: Bundle?) {
-                results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.let { showSpeech(it) }
-                releaseMic()
-            }
-            override fun onError(error: Int) {
-                releaseMic()
-                when (error) {
-                    SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> toast("Suara tidak terdengar")
-                    SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> toast("Pengenal suara sedang sibuk, coba lagi")
-                    SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> onPick(AiPickActivity.MODE_MIC)
-                    SpeechRecognizer.ERROR_NETWORK, SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> toast("Pengenalan suara butuh internet")
-                    else -> toast("Pengenalan suara gagal (kode $error)")
-                }
-            }
-        })
-        val i = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
-            .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-            .putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault().toLanguageTag())
-            .putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-            .putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, context.packageName)
-        setListening(true)
-        r.startListening(i)
+        if (busy) return
+        menu.visibility = View.GONE
+        plus.text = "+"
+        onPick(AiPickActivity.MODE_MIC)
     }
 
-    private fun releaseMic() {
-        val r = recognizer
-        recognizer = null
-        if (r != null) runCatching { r.cancel(); r.destroy() }
-        if (listening) setListening(false)
+    /** Hasil ucapan dari [AiPickActivity]: ditambahkan ke kolom ketik. */
+    fun speechResult(text: String) {
+        val cur = input.text.toString()
+        val sep = if (cur.isEmpty() || cur.endsWith(" ") || cur.endsWith("\n")) "" else " "
+        input.append(sep + text)
+        input.setSelection(input.text.length)
     }
 
     // ---------- chat ----------
     private fun clearChat() {
         if (busy) return
-        releaseMic()
         history.clear()
         pending.clear()
         refreshStrip()
@@ -411,6 +350,113 @@ class AiChat(
 
     private fun scrollDown() { scroll.post { scroll.fullScroll(View.FOCUS_DOWN) } }
 
+    // ---------- jawaban AI: teks, file hasil buatan, tombol salin ----------
+    private fun chip(label: String, onTap: () -> Unit) = TextView(context).apply {
+        text = label; setTextColor(TEXT); textSize = 12f; gravity = Gravity.CENTER
+        maxLines = 1
+        setPadding(dp(8), dp(6), dp(8), dp(6))
+        background = shape(Color.argb(60, 255, 255, 255), dp(14))
+        setOnClickListener { onTap() }
+    }
+
+    private fun copy(text: String) {
+        if (AiClip.copy(context, text)) {
+            if (android.os.Build.VERSION.SDK_INT < 33) toast("Tersalin")
+        } else toast("Gagal menyalin")
+    }
+
+    /** Ganti gelembung "…" dengan jawaban: teks berformat, kartu file untuk tiap blok [[FILE]], dan tombol Salin. */
+    private fun renderReply(placeholder: TextView, reply: String) {
+        val p = AiFiles.parse(reply)
+        val box = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            background = shape(GRAY, dp(16))
+            setPadding(dp(12), dp(8), dp(12), dp(8))
+        }
+        if (p.text.isNotEmpty()) {
+            box.addView(TextView(context).apply {
+                text = Md.render(p.text, d)
+                setTextColor(TEXT); textSize = 14f; maxWidth = dp(300)
+                setTextIsSelectable(true)
+            })
+        }
+        for (f in p.files) {
+            box.addView(fileCard(f), LinearLayout.LayoutParams(WRAP, WRAP).apply { topMargin = dp(8) })
+        }
+        if (p.text.isNotEmpty()) {
+            box.addView(chip("⧉  Salin") { copy(p.text) }, LinearLayout.LayoutParams(WRAP, WRAP).apply { topMargin = dp(6) })
+        }
+        if (p.text.isEmpty() && p.files.isEmpty()) {
+            box.addView(TextView(context).apply { text = "(jawaban kosong)"; setTextColor(TEXT); textSize = 14f })
+        }
+        val idx = list.indexOfChild(placeholder)
+        if (idx >= 0) {
+            list.removeViewAt(idx)
+            list.addView(box, idx, bubbleParams(false))
+        } else list.addView(box, bubbleParams(false))
+        scrollDown()
+    }
+
+    private fun fileCard(f: AiOutFile): View {
+        val card = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            background = shape(Color.argb(70, 0, 0, 0), dp(12), Color.argb(50, 255, 255, 255), dp(1))
+            setPadding(dp(10), dp(8), dp(10), dp(8))
+        }
+        card.addView(TextView(context).apply {
+            text = "📄  " + f.name; setTextColor(TEXT); textSize = 13.5f; typeface = Typeface.DEFAULT_BOLD
+            maxLines = 1; ellipsize = TextUtils.TruncateAt.END; maxWidth = dp(270)
+        })
+        card.addView(TextView(context).apply {
+            text = AiFiles.kind(f.name); setTextColor(MUTED); textSize = 11f
+            setPadding(0, dp(1), 0, dp(6))
+        })
+        val acts = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
+        val gap = { LinearLayout.LayoutParams(0, WRAP, 1f).apply { rightMargin = dp(4) } }
+        acts.addView(chip("Simpan") { saveFile(f, open = false) }, gap())
+        acts.addView(chip("Buka") { saveFile(f, open = true) }, gap())
+        acts.addView(chip("Bagikan") { shareFile(f) }, gap())
+        acts.addView(chip("Salin") { copy(f.content) }, LinearLayout.LayoutParams(0, WRAP, 1f))
+        card.addView(acts, LinearLayout.LayoutParams(MATCH, WRAP))
+        return card
+    }
+
+    private fun saveFile(f: AiOutFile, open: Boolean) {
+        val known = saved[f]
+        if (known != null) { afterSave(f, known, open, firstTime = false); return }
+        toast("Menyimpan…")
+        Thread {
+            val r = try { Result.success(AiFiles.save(context.applicationContext, f)) } catch (e: Exception) { Result.failure(e) }
+            post {
+                val s = r.getOrNull()
+                if (s != null) { saved[f] = s; afterSave(f, s, open, firstTime = true) }
+                else toast("Gagal menyimpan: " + (r.exceptionOrNull()?.message ?: "kesalahan"))
+            }
+        }.start()
+    }
+
+    private fun afterSave(f: AiOutFile, s: AiFiles.Saved, open: Boolean, firstTime: Boolean) {
+        if (!open) {
+            toast(if (firstTime) "Tersimpan di " + s.where else "Sudah tersimpan di " + s.where)
+            return
+        }
+        if (AiLaunch.start(context, AiFiles.openIntent(s.uri, f.name))) onClose()
+        else toast("Tidak ada aplikasi untuk membuka file ini. Tersimpan di " + s.where)
+    }
+
+    private fun shareFile(f: AiOutFile) {
+        Thread {
+            val r = try { Result.success(AiFiles.cacheUri(context.applicationContext, f)) } catch (e: Exception) { Result.failure(e) }
+            post {
+                val uri = r.getOrNull()
+                if (uri == null) { toast("Gagal menyiapkan file"); return@post }
+                if (AiLaunch.start(context, AiFiles.shareIntent(uri, f.name))) onClose()
+                else toast("Tidak bisa membuka menu bagikan")
+            }
+        }.start()
+    }
+
+
     private fun send() {
         val text = input.text.toString().trim()
         if ((text.isEmpty() && pending.isEmpty()) || busy) return
@@ -419,13 +465,13 @@ class AiChat(
             addBubble("API key belum diisi. Buka aplikasi Asistive touch MOD, lalu menu Pengaturan AI.", false)
             return
         }
-        releaseMic()
         menu.visibility = View.GONE
         plus.text = "+"
         val atts = pending.toList()
         pending.clear()
         refreshStrip()
         input.setText("")
+        kbd.reset()
         addUserBubble(text, atts)
 
         // isi dokumen disisipkan sebagai teks; gambar dan halaman PDF dikirim sebagai gambar
@@ -453,7 +499,7 @@ class AiChat(
             }
             post {
                 busy = false
-                pendingBubble.text = if (ok) Md.render(reply, d) else reply
+                if (ok) renderReply(pendingBubble, reply) else pendingBubble.text = reply
                 if (ok) {
                     history.add(AiClient.Msg("assistant", reply))
                 } else if (history.isNotEmpty()) {

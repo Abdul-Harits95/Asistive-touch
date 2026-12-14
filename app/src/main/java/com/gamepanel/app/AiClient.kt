@@ -59,7 +59,18 @@ object AiClient {
 
     private const val SYSTEM =
         "Kamu adalah asisten AI di panel cepat HP Android. Jawab singkat, jelas, dan dalam bahasa yang dipakai pengguna. " +
-            "Layar kecil: hindari tabel dan judul besar; boleh pakai **tebal** dan daftar dengan tanda -."
+            "Layar kecil: hindari tabel dan judul besar; boleh pakai **tebal** dan daftar dengan tanda -.\n\n" +
+            "MEMBUAT FILE: jika pengguna meminta dibuatkan file/dokumen/laporan/tabel/kode untuk disimpan " +
+            "(misalnya Word, Excel, PDF, CSV, teks, HTML, JSON, atau skrip), tulis isi lengkap tiap file di dalam blok persis seperti ini, " +
+            "tanpa pagar kode ``` di sekeliling blok:\n" +
+            "[[FILE: nama_file.ext]]\n(isi file)\n[[/FILE]]\n" +
+            "Satu blok untuk satu file. Aplikasi mengubah blok itu menjadi file yang bisa disimpan dan dibagikan, jadi jangan menyalin ulang " +
+            "isinya di luar blok dan jangan menjelaskan format blok ini; cukup tambahkan satu-dua kalimat singkat di luar blok. " +
+            "Isi per ekstensi: .docx = teks Markdown sederhana (# judul, ## subjudul, daftar dengan -, **tebal**); " +
+            ".xlsx = data CSV (satu baris per baris, dipisah koma; sel yang diawali = menjadi rumus Excel, mis. =SUM(B2:B10)); " +
+            ".pdf = teks Markdown sederhana; ekstensi lain (txt, md, csv, json, html, py, dll.) = isi file apa adanya. " +
+            "Format .pptx belum didukung: tawarkan .docx atau .pdf. " +
+            "Isi file boleh panjang dan lengkap. Jangan membuat blok file kalau pengguna tidak meminta file."
 
     fun defaultModel(provider: String) = DEFAULT_MODEL[provider] ?: DEFAULT_MODEL.getValue(OPENAI)
 
@@ -141,7 +152,7 @@ object AiClient {
             }
             msgs.put(JSONObject().put("role", m.role).put("content", content))
         }
-        val body = JSONObject().put("model", cfg.model).put("max_tokens", 2048).put("system", SYSTEM)
+        val body = JSONObject().put("model", cfg.model).put("max_tokens", 4096).put("system", SYSTEM)
             .put("messages", msgs).toString()
         val res = JSONObject(
             post(

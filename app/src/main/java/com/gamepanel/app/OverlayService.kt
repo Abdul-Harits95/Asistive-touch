@@ -1084,7 +1084,8 @@ class OverlayService : Service() {
     private var aiView: AiChat? = null
     private var aiAttached = false
 
-    // Jendela chat AI: bisa difokus supaya keyboard muncul, ditaruh di bagian atas layar agar tidak tertutup keyboard.
+    // Jendela chat AI: bisa difokus (untuk salin/tempel), tapi tidak memakai keyboard HP: FLAG_ALT_FOCUSABLE_IM membuat
+    // jendela ini tidak jadi target keyboard sistem. Mengetik lewat keyboard bawaan di dalam AiChat.
     private fun showAi() {
         closePanel(animate = true)
         if (aiAttached) return
@@ -1094,17 +1095,21 @@ class OverlayService : Service() {
         }
         val scr = screenSize()
         val land = scr.x > scr.y
-        val w = if (land) minOf(scr.x - dp(24), dp(520)) else scr.x - dp(24)
-        val h = (scr.y * (if (land) 0.46f else 0.5f)).toInt()
+        val w = if (land) minOf(scr.x - dp(24), dp(560)) else scr.x - dp(24)
+        // tinggi cukup untuk daftar chat + kolom ketik + keyboard bawaan
+        val top = dp(36)
+        val h = if (land) scr.y - top - dp(8) else minOf((scr.y * 0.8f).toInt(), scr.y - top - dp(16))
         val lp = WindowManager.LayoutParams(
             w, h, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
+            WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM or
+                WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
-            y = dp(36)
-            softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE or
-                WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE
+            y = top
+            softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING or
+                WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN
         }
         runCatching {
             wm.addView(v, lp)
@@ -1118,23 +1123,25 @@ class OverlayService : Service() {
         if (!aiAttached) return
         aiAttached = false
         v.onHide()
-        runCatching {
-            (getSystemService(Context.INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager)
-                .hideSoftInputFromWindow(v.windowToken, 0)
-        }
         runCatching { wm.removeView(v) }
     }
 
-    // Pemilih foto/file, kamera, dan izin mikrofon dibuka lewat activity; jendela AI disembunyikan dulu karena overlay menutupinya.
+    // Pemilih foto/file, kamera, dan input suara dibuka lewat activity; jendela AI disembunyikan karena overlay menutupinya.
+    // Activity dibuka DULU selagi jendela AI masih tampil (Android 14/15 hanya mengizinkan aplikasi dengan jendela terlihat
+    // membuka activity dari latar belakang). Kalau activity tidak muncul, jendela AI dimunculkan lagi supaya tidak hilang.
     private fun pickForAi(mode: String) {
+        AiBridge.pickShown = false
+        val opened = AiLaunch.start(
+            this, Intent(this, AiPickActivity::class.java).putExtra(AiPickActivity.EXTRA_MODE, mode)
+        )
+        if (!opened) { toast("Tidak bisa membuka pemilih file"); return }
         hideAi()
-        runCatching {
-            startActivity(
-                Intent(this, AiPickActivity::class.java)
-                    .putExtra(AiPickActivity.EXTRA_MODE, mode)
-                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            )
-        }.onFailure { toast("Tidak bisa membuka pemilih file"); showAi() }
+        main.postDelayed({
+            if (running && !AiBridge.pickShown && !aiAttached) {
+                toast("Android memblokir pemilih file. Izinkan \"Tampil di atas aplikasi lain\" dan pop-up latar belakang untuk aplikasi ini")
+                showAi()
+            }
+        }, 3000)
     }
 
     // Kartu Musik butuh akses notifikasi. Dengan Root/Shizuku diaktifkan langsung, kalau tidak dibuka halaman pengaturannya.

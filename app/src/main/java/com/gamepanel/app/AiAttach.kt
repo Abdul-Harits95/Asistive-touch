@@ -30,6 +30,9 @@ class AiAttachment(
 object AiBridge {
     var sink: AiChat? = null
     var reopen: (() -> Unit)? = null
+
+    /** Diisi true oleh AiPickActivity begitu tampil; dipakai layanan untuk tahu kalau Android memblokir pembukaannya. */
+    @Volatile var pickShown = false
 }
 
 object AiAttach {
