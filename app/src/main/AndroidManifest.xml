@@ -17,7 +17,14 @@
     <!-- Diperlukan agar daftar aplikasi launcher dapat menampilkan seluruh aplikasi terpasang (distribusi sideload). -->
     <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
 
-
+    <!-- Input suara (dialog suara Google) dan membuka/membagikan file hasil buatan AI -->
+    <queries>
+        <intent><action android:name="android.speech.action.RECOGNIZE_SPEECH" /></intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:mimeType="*/*" />
+        </intent>
+    </queries>
 
     <application
         android:icon="@drawable/app_icon"
@@ -38,7 +45,7 @@
             android:taskAffinity=""
             android:theme="@android:style/Theme.Translucent.NoTitleBar" />
 
-        <!-- Pemilih foto/file, kamera, dan izin mikrofon untuk jendela AI -->
+        <!-- Pemilih foto/file, kamera, dan input suara untuk jendela AI -->
         <activity
             android:name=".AiPickActivity"
             android:exported="false"
