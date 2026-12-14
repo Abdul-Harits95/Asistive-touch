@@ -367,7 +367,9 @@ class AiChat(
 
     /** Ganti gelembung "…" dengan jawaban: teks berformat, kartu file untuk tiap blok [[FILE]], dan tombol Salin. */
     private fun renderReply(placeholder: TextView, reply: String) {
-        val p = AiFiles.parse(reply)
+        val parsed = AiFiles.parse(reply)
+        // rumus LaTeX diubah jadi teks yang terbaca (mis. 2^{20} jadi 2²⁰)
+        val p = AiFiles.Parsed(Latex.convert(parsed.text), parsed.files)
         val box = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             background = shape(GRAY, dp(16))
@@ -376,7 +378,7 @@ class AiChat(
         if (p.text.isNotEmpty()) {
             box.addView(TextView(context).apply {
                 text = Md.render(p.text, d)
-                setTextColor(TEXT); textSize = 14f; maxWidth = dp(300)
+                setTextColor(TEXT); textSize = 14f
                 setTextIsSelectable(true)
             })
         }
@@ -392,9 +394,14 @@ class AiChat(
         val idx = list.indexOfChild(placeholder)
         if (idx >= 0) {
             list.removeViewAt(idx)
-            list.addView(box, idx, bubbleParams(false))
-        } else list.addView(box, bubbleParams(false))
+            list.addView(box, idx, replyParams())
+        } else list.addView(box, replyParams())
         scrollDown()
+    }
+
+    // Jawaban selebar jendela (sisakan sedikit ruang di kanan) supaya teks panjang tidak terpotong sempit.
+    private fun replyParams() = LinearLayout.LayoutParams(MATCH, WRAP).apply {
+        topMargin = dp(4); bottomMargin = dp(4); rightMargin = dp(28)
     }
 
     private fun fileCard(f: AiOutFile): View {

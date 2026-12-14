@@ -59,7 +59,9 @@ object AiClient {
 
     private const val SYSTEM =
         "Kamu adalah asisten AI di panel cepat HP Android. Jawab singkat, jelas, dan dalam bahasa yang dipakai pengguna. " +
-            "Layar kecil: hindari tabel dan judul besar; boleh pakai **tebal** dan daftar dengan tanda -.\n\n" +
+            "Layar kecil: hindari tabel dan judul besar; boleh pakai **tebal** dan daftar dengan tanda -. " +
+            "JANGAN memakai LaTeX (tanpa \\( \\), \\[ \\], $, \\frac, \\times, dll.). Tulis rumus dan matematika dengan teks biasa/simbol Unicode, " +
+            "mis. 2²⁰, x², √5, ×, ÷, ½, a/b, ≤, π, dan pecahan seperti (a+b)/c.\n\n" +
             "MEMBUAT FILE: jika pengguna meminta dibuatkan file/dokumen/laporan/tabel/kode untuk disimpan " +
             "(misalnya Word, Excel, PDF, CSV, teks, HTML, JSON, atau skrip), tulis isi lengkap tiap file di dalam blok persis seperti ini, " +
             "tanpa pagar kode ``` di sekeliling blok:\n" +
@@ -168,6 +170,86 @@ object AiClient {
             if (p.optString("type") == "text") sb.append(p.optString("text"))
         }
         return sb.toString().trim().ifEmpty { "(jawaban kosong)" }
+    }
+
+    // ---------- suara jadi teks ----------
+    private val STT = listOf(GROQ, OPENAI, GEMINI, OPENROUTER)
+
+    private fun sttPick(prefs: SharedPreferences): Pair<String, String>? {
+        val order = (listOf(currentProvider(prefs)) + STT).distinct().filter { it in STT }
+        for (p in order) {
+            val k = savedKey(prefs, p).trim()
+            if (k.isNotEmpty()) return p to k
+        }
+        return null
+    }
+
+    /** True kalau ada API key penyedia yang bisa mengubah suara jadi teks (Groq, OpenAI, Gemini, atau OpenRouter). */
+    fun canTranscribe(prefs: SharedPreferences) = sttPick(prefs) != null
+
+    /** Ubah rekaman WAV jadi teks. Jalankan di thread latar. */
+    fun transcribe(prefs: SharedPreferences, wav: ByteArray): String {
+        val (provider, key) = sttPick(prefs) ?: throw IOException("API key untuk input suara belum diisi")
+        return try {
+            when (provider) {
+                GROQ -> whisper("https://api.groq.com/openai/v1/audio/transcriptions", key, "whisper-large-v3-turbo", wav)
+                OPENAI -> whisper("https://api.openai.com/v1/audio/transcriptions", key, "whisper-1", wav)
+                GEMINI -> audioChat(OPENAI_URL.getValue(GEMINI), key, "gemini-2.5-flash", wav)
+                else -> audioChat(OPENAI_URL.getValue(OPENROUTER), key, "google/gemini-2.5-flash", wav)
+            }
+        } catch (e: java.net.UnknownHostException) {
+            throw IOException("Tidak ada koneksi internet")
+        } catch (e: java.net.SocketTimeoutException) {
+            throw IOException("Waktu habis, coba lagi")
+        }
+    }
+
+    private fun whisper(url: String, key: String, model: String, wav: ByteArray): String {
+        val boundary = "----gs" + System.nanoTime()
+        val conn = URL(url).openConnection() as HttpURLConnection
+        try {
+            conn.requestMethod = "POST"
+            conn.connectTimeout = 15000
+            conn.readTimeout = 60000
+            conn.doOutput = true
+            conn.setRequestProperty("Authorization", "Bearer $key")
+            conn.setRequestProperty("Content-Type", "multipart/form-data; boundary=$boundary")
+            conn.outputStream.use { o ->
+                fun field(name: String, value: String) = o.write(
+                    "--$boundary\r\nContent-Disposition: form-data; name=\"$name\"\r\n\r\n$value\r\n".toByteArray()
+                )
+                field("model", model)
+                field("response_format", "json")
+                o.write(
+                    ("--$boundary\r\nContent-Disposition: form-data; name=\"file\"; filename=\"voice.wav\"\r\n" +
+                        "Content-Type: audio/wav\r\n\r\n").toByteArray()
+                )
+                o.write(wav)
+                o.write("\r\n--$boundary--\r\n".toByteArray())
+            }
+            val code = conn.responseCode
+            val text = (if (code in 200..299) conn.inputStream else conn.errorStream)
+                ?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: ""
+            if (code !in 200..299) throw IOException("HTTP $code: " + errorMessage(text))
+            return JSONObject(text).optString("text").trim()
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    // Gemini dan OpenRouter menerima audio lewat chat (input_audio)
+    private fun audioChat(url: String, key: String, model: String, wav: ByteArray): String {
+        val b64 = android.util.Base64.encodeToString(wav, android.util.Base64.NO_WRAP)
+        val content = JSONArray()
+            .put(JSONObject().put("type", "text").put("text",
+                "Tuliskan ulang ucapan dalam audio ini persis apa adanya, dalam bahasa yang diucapkan. Balas hanya dengan teksnya, tanpa tambahan apa pun."))
+            .put(JSONObject().put("type", "input_audio")
+                .put("input_audio", JSONObject().put("data", b64).put("format", "wav")))
+        val body = JSONObject().put("model", model)
+            .put("messages", JSONArray().put(JSONObject().put("role", "user").put("content", content)))
+            .toString()
+        val res = JSONObject(post(url, mapOf("Authorization" to "Bearer $key"), body))
+        return res.getJSONArray("choices").getJSONObject(0).getJSONObject("message").optString("content").trim()
     }
 
     private fun post(url: String, headers: Map<String, String>, body: String): String {

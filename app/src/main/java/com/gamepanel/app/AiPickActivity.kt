@@ -1,16 +1,25 @@
 package com.gamepanel.app
 
+import android.Manifest
 import android.app.Activity
+import android.app.AlertDialog
 import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.media.AudioFormat
+import android.media.AudioRecord
+import android.media.MediaRecorder
 import android.net.Uri
 import android.os.Bundle
 import android.provider.MediaStore
 import android.speech.RecognizerIntent
 import android.widget.Toast
 import androidx.core.content.FileProvider
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.util.Locale
 
 /**
@@ -28,6 +37,9 @@ class AiPickActivity : Activity() {
         private const val REQ_PICK = 21
         private const val REQ_CAM = 22
         private const val REQ_MIC = 23
+        private const val REQ_MIC_PERM = 24
+        private const val RATE = 16000
+        private const val MAX_REC_MS = 60_000L
         private const val MAX = 4
     }
 
@@ -72,22 +84,132 @@ class AiPickActivity : Activity() {
         finish()
     }
 
-    // Dialog suara Google: berjalan di depan, jadi mikrofon boleh dipakai walau game ada di belakang.
+    // Input suara. Utama: dialog suara Google. Kalau HP tidak punya layanan itu, rekam suara sendiri lalu ubah jadi teks
+    // lewat API (Groq/OpenAI Whisper, Gemini, atau OpenRouter) memakai API key yang sudah diisi di Pengaturan AI.
+    // Keduanya berjalan di activity yang tampil di depan, jadi mikrofon boleh dipakai walau game ada di belakang.
     @Suppress("DEPRECATION")
     private fun speech() {
         val i = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
             .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
             .putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault().toLanguageTag())
             .putExtra(RecognizerIntent.EXTRA_PROMPT, "Bicara sekarang…")
+        if (i.resolveActivity(packageManager) == null) { recordFallback(); return }
         try {
             startActivityForResult(i, REQ_MIC)
         } catch (e: ActivityNotFoundException) {
-            toast("Input suara tidak tersedia: HP ini tidak punya layanan suara Google")
-            finish()
+            recordFallback()
         } catch (e: SecurityException) {
-            toast("Input suara tidak bisa dibuka")
-            finish()
+            recordFallback()
         }
+    }
+
+    // ---------- rekam sendiri + transkripsi ----------
+    private var rec: AudioRecord? = null
+    private var recThread: Thread? = null
+    @Volatile private var recording = false
+    private var recDialog: AlertDialog? = null
+    private val pcm = ByteArrayOutputStream()
+
+    private fun recordFallback() {
+        val prefs = getSharedPreferences("game_panel", MODE_PRIVATE)
+        if (!AiClient.canTranscribe(prefs)) {
+            toast("Input suara butuh API key Groq, OpenAI, Gemini, atau OpenRouter. Isi di Pengaturan AI.")
+            finish()
+            return
+        }
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQ_MIC_PERM)
+            return
+        }
+        startRecording()
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode != REQ_MIC_PERM) return
+        if (grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED) startRecording()
+        else { toast("Izin mikrofon ditolak"); finish() }
+    }
+
+    private fun startRecording() {
+        val min = AudioRecord.getMinBufferSize(RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
+        val r = try {
+            AudioRecord(MediaRecorder.AudioSource.MIC, RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, maxOf(min, RATE))
+        } catch (e: Exception) { null }
+        if (r == null || r.state != AudioRecord.STATE_INITIALIZED) {
+            r?.release()
+            toast("Mikrofon tidak bisa dibuka (dipakai aplikasi lain?)")
+            finish()
+            return
+        }
+        pcm.reset()
+        rec = r
+        recording = true
+        try { r.startRecording() } catch (e: Exception) {
+            recording = false; r.release(); rec = null
+            toast("Mikrofon tidak bisa dimulai"); finish(); return
+        }
+        recThread = Thread {
+            val buf = ByteArray(4096)
+            val end = System.currentTimeMillis() + MAX_REC_MS
+            while (recording && System.currentTimeMillis() < end) {
+                val n = r.read(buf, 0, buf.size)
+                if (n > 0) synchronized(pcm) { pcm.write(buf, 0, n) } else if (n < 0) break
+            }
+            if (recording) runOnUiThread { stopAndTranscribe() } // batas waktu tercapai
+        }.also { it.start() }
+        recDialog = AlertDialog.Builder(this)
+            .setTitle("🎙 Merekam…")
+            .setMessage("Bicara sekarang, lalu ketuk Selesai.")
+            .setCancelable(false)
+            .setPositiveButton("Selesai") { _, _ -> stopAndTranscribe() }
+            .setNegativeButton("Batal") { _, _ -> cancelRecording(); finish() }
+            .show()
+    }
+
+    private fun releaseRecorder() {
+        recording = false
+        runCatching { recThread?.join(600) }
+        recThread = null
+        rec?.let { runCatching { it.stop() }; runCatching { it.release() } }
+        rec = null
+        runCatching { recDialog?.dismiss() }
+        recDialog = null
+    }
+
+    private fun cancelRecording() = releaseRecorder()
+
+    private fun stopAndTranscribe() {
+        if (rec == null) return
+        releaseRecorder()
+        val data = synchronized(pcm) { pcm.toByteArray() }
+        if (data.size < RATE) { toast("Suara terlalu pendek"); finish(); return } // kurang dari 0,5 detik
+        toast("Mengubah suara jadi teks…")
+        val wav = wavOf(data)
+        val prefs = getSharedPreferences("game_panel", MODE_PRIVATE)
+        Thread {
+            var text: String? = null
+            var err: String? = null
+            try { text = AiClient.transcribe(prefs, wav) } catch (e: Exception) { err = e.message ?: "Gagal mengubah suara" }
+            val said = text
+            val failed = err
+            runOnUiThread {
+                if (!said.isNullOrBlank()) AiBridge.sink?.speechResult(said.trim())
+                else toast(failed ?: "Suara tidak terdengar")
+                finish()
+            }
+        }.start()
+    }
+
+    private fun wavOf(pcm: ByteArray): ByteArray {
+        val h = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN)
+        h.put("RIFF".toByteArray()).putInt(36 + pcm.size).put("WAVE".toByteArray())
+        h.put("fmt ".toByteArray()).putInt(16).putShort(1).putShort(1).putInt(RATE).putInt(RATE * 2).putShort(2).putShort(16)
+        h.put("data".toByteArray()).putInt(pcm.size)
+        val out = ByteArrayOutputStream(44 + pcm.size)
+        out.write(h.array())
+        out.write(pcm)
+        return out.toByteArray()
     }
 
     @Suppress("DEPRECATION")
@@ -167,6 +289,7 @@ class AiPickActivity : Activity() {
     private fun toast(s: String) = Toast.makeText(applicationContext, s, Toast.LENGTH_SHORT).show()
 
     override fun onDestroy() {
+        if (rec != null) releaseRecorder()
         super.onDestroy()
         if (isFinishing) AiBridge.reopen?.invoke()
     }
