@@ -1,4 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <paths>
+    <!-- foto kamera dan file hasil AI yang dibagikan -->
     <cache-path name="ai" path="ai/" />
+    <!-- file hasil AI di Android 8-9 (folder pribadi aplikasi) -->
+    <external-files-path name="ai_download" path="Download/" />
 </paths>
