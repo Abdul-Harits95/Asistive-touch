@@ -154,7 +154,10 @@ class OverlayService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == ACTION_STOP) { stopSelf(); return START_NOT_STICKY }
+        if (intent?.action == ACTION_STOP) {
+            prefs.edit().putBoolean("service_active", false).apply()
+            stopSelf(); return START_NOT_STICKY
+        }
         if (intent?.action == ACTION_START_REC) { handleStartRec(intent); return START_NOT_STICKY }
         // Harus selalu dipanggil setelah startForegroundService(), walau service sudah jalan
         startFg()
@@ -162,6 +165,7 @@ class OverlayService : Service() {
         if (!Settings.canDrawOverlays(this)) { stopSelf(); return START_NOT_STICKY }
         running = true
         isRunning = true
+        prefs.edit().putBoolean("service_active", true).apply()
         wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
         buildFab()
         buildNormalPanel()
