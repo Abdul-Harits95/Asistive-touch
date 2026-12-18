@@ -158,7 +158,7 @@ class MainActivity : Activity() {
         statusRow("notif", "Notifikasi")
         statusRow("record", "Rekam layar")
         statusRow("shizuku", "Shizuku")
-        statusRow("root", "Izin root", last = true)
+        statusRow("root", "Cek izin root", last = true)
         add(statusCard, 20)
 
         // Tombol utama pil kaca biru dengan kilau menyapu
@@ -177,8 +177,9 @@ class MainActivity : Activity() {
         startWrap.addView(TextView(this).apply {
             text = "Mulai"; textSize = 15.5f; setTextColor(Color.WHITE); gravity = Gravity.CENTER
             typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-            setPadding(0, dp(15), 0, dp(15))
-        }, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            setPadding(0, dp(0), 0, dp(0))
+            gravity = Gravity.CENTER
+        }, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(56)))
         val shine = View(this).apply {
             background = GradientDrawable(
                 GradientDrawable.Orientation.LEFT_RIGHT,
@@ -186,7 +187,7 @@ class MainActivity : Activity() {
             )
             rotation = 18f
         }
-        startWrap.addView(shine, FrameLayout.LayoutParams(dp(90), dp(90)).apply {
+        startWrap.addView(shine, FrameLayout.LayoutParams(dp(90), dp(72)).apply {
             gravity = Gravity.CENTER_VERTICAL; leftMargin = -dp(110)
         })
         shine.animate().translationX(dp(560).toFloat()).setStartDelay(900).setDuration(1400)
@@ -276,7 +277,7 @@ class MainActivity : Activity() {
         menuRow("Izin rekam layar") { requestRecordPermission() }
         menuRow("Izin ubah setelan sistem") { startActivity(Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS, pkg)) }
         menuRow("Izin Shizuku") { requestShizuku() }
-        menuRow("Izin root") { openRootManager() }
+        menuRow("Cek izin root") { openRootManager() }
         menuRow("Pengaturan AI", last = true) { aiDialog() }
         add(menuCard, 7)
 
@@ -435,6 +436,19 @@ class MainActivity : Activity() {
             Color.parseColor(if (ok) "#7ED98D" else "#FFC456"))
     }
 
+    @Volatile private var rootChecking = false
+    private fun checkRootStatus() {
+        if (rootChecking) return
+        rootChecking = true
+        Thread {
+            val s = ShellProvider.openRoot()
+            val ok = s != null
+            s?.close()
+            runOnUiThread { setPill("root", ok || rootManagerIntent() != null) }
+            rootChecking = false
+        }.start()
+    }
+
     private fun refreshStatus() {
         if (pills.isEmpty()) return
         setPill("overlay", Settings.canDrawOverlays(this))
@@ -446,6 +460,6 @@ class MainActivity : Activity() {
             Shizuku.pingBinder() && Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED
         } catch (e: Throwable) { false }
         setPill("shizuku", shizukuOk)
-        setPill("root", rootManagerIntent() != null)
+        checkRootStatus()
     }
 }
