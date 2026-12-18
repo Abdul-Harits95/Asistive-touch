@@ -3,6 +3,9 @@ on:
   push:
     branches: [main, master]
   workflow_dispatch:
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -18,5 +21,6 @@ jobs:
       - run: gradle assembleDebug --no-daemon
       - uses: actions/upload-artifact@v4
         with:
-          name: GamePanel-debug
+          name: AsistiveTouch-debug
           path: app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
