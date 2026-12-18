@@ -204,8 +204,8 @@ class PanelHost(
     }
 
     companion object {
-        const val OPEN_MS = 480L
-        const val CLOSE_MS = 330L
+        const val OPEN_MS = 250L
+        const val CLOSE_MS = 250L
         /** Frame yang ditunggu sebelum tombol asli disembunyikan: pastikan jendela ini sudah benar-benar tampil. */
         const val HOLD_FRAMES = 3
         /** Frame yang ditunggu sebelum jendela ini dilepas: pastikan tombol asli sudah tampil di bawahnya. */
